@@ -66,15 +66,27 @@ fi
 info "외부에서 접속 가능한 포트 (0.0.0.0 / ::):"
 PUB="$(ss -H -tulnp 2>/dev/null | awk '$5 !~ /^(127\.|\[::1\]|::1)/' )"
 [ -n "$PUB" ] && awk '{split($5,a,":"); p=a[length(a)]; match($0,/users:\(\("[^"]+"/); prog=substr($0,RSTART+9,RLENGTH-10); printf "       %-4s %-6s %s\n", $1, p, prog}' <<<"$PUB" | sort -u
-EXTRA="$(awk '{split($5,a,":"); print a[length(a)], $0}' <<<"$PUB" | grep -vE 'sshd|systemd-resolve|chronyd|dhclient|systemd-network|"ssh"' | awk '{print $1}' | sort -u | paste -sd, -)"
-[ -z "$EXTRA" ] && ok "SSH 외에 외부로 열린 서비스 없음" || warn "SSH 외에 열린 포트: ${EXTRA} — 모르는 프로그램이면 알려주세요"
+UFW_ON=0; command -v ufw >/dev/null && ufw status | grep -q 'Status: active' && UFW_ON=1
+ALLOWED=" $(ufw status 2>/dev/null | awk '/ALLOW/{split($1,a,"/"); print a[1]}' | sort -u | paste -sd' ' -) "
+EXTRA=""; BLOCKED=""
+for p in $(awk '{split($5,a,":"); print a[length(a)], $0}' <<<"$PUB" | grep -vE 'sshd|systemd-resolve|chronyd|dhclient|systemd-network|"ssh"' | awk '{print $1}' | sort -un); do
+  if [ "$UFW_ON" = 1 ] && [[ "$ALLOWED" != *" $p "* ]]; then BLOCKED+="$p "; else EXTRA+="$p "; fi
+done
+[ -z "$EXTRA" ] && ok "SSH 외에 외부에서 들어올 수 있는 서비스 없음" || warn "SSH 외에 외부로 열린 포트: ${EXTRA}— 모르는 프로그램이면 알려주세요"
+[ -n "$BLOCKED" ] && info "${BLOCKED}포트는 프로그램이 열어 뒀지만 ufw 가 막고 있음 (안전)"
+if ss -H -tlnp 2>/dev/null | grep -q '"rpcbind"'; then
+  info "rpcbind(111) 는 NFS 용이라 이 서버엔 필요 없음 → 꺼도 됨: systemctl disable --now rpcbind rpcbind.socket"
+fi
 
 sec "5. 업데이트"
 UP="$(apt list --upgradable 2>/dev/null | grep -c upgradable)"
 SECUP="$(apt list --upgradable 2>/dev/null | grep -c -- '-security')"
 AGE=$(( ( $(date +%s) - $(stat -c %Y /var/lib/apt/lists 2>/dev/null || echo 0) ) / 86400 ))
 [ "$SECUP" -eq 0 ] && ok "대기 중인 보안 업데이트 없음 (전체 대기 ${UP}개)" || warn "보안 업데이트 ${SECUP}개 대기 (전체 ${UP}개) → 아래 '조치' 명령"
-[ "$AGE" -le 3 ] || warn "업데이트 목록이 ${AGE}일 전 것 (apt update 안 됨)"
+if [ "$AGE" -gt 3 ]; then
+  warn "업데이트 목록이 ${AGE}일 전 것 (자동 업데이트가 안 돌고 있음) → systemctl enable --now apt-daily.timer apt-daily-upgrade.timer"
+  info "타이머 상태: apt-daily $(systemctl is-enabled apt-daily.timer 2>/dev/null) · apt-daily-upgrade $(systemctl is-enabled apt-daily-upgrade.timer 2>/dev/null)"
+fi
 [ -f /var/run/reboot-required ] && warn "재시작 필요 ($(paste -sd' ' /var/run/reboot-required.pkgs 2>/dev/null | cut -c1-80)) → reboot" || ok "재시작 필요 없음"
 systemctl is-enabled --quiet unattended-upgrades 2>/dev/null && grep -q '"1"' /etc/apt/apt.conf.d/20auto-upgrades 2>/dev/null \
   && ok "자동 보안 업데이트 켜짐" || warn "자동 보안 업데이트 꺼짐 → dpkg-reconfigure -f noninteractive unattended-upgrades"
@@ -104,8 +116,8 @@ CRD="$(grep -lvE '^\s*(#|$)' /etc/cron.d/* 2>/dev/null | xargs -r -n1 basename |
 [ -z "$CRD" ] && ok "/etc/cron.d 에 낯선 작업 없음" || info "/etc/cron.d: $CRD"
 UNITS="$(find /etc/systemd/system /lib/systemd/system /usr/lib/systemd/system -maxdepth 1 -name '*.service' -newermt '-30 days' 2>/dev/null | xargs -r -n1 basename | sort -u | paste -sd' ' -)"
 CUSTOM="$(find /etc/systemd/system -maxdepth 1 -type f -name '*.service' 2>/dev/null | xargs -r -n1 basename | paste -sd' ' -)"
-info "직접 만든 서비스(/etc/systemd/system): ${CUSTOM:-없음}"
-OTHER="$(tr ' ' '\n' <<<"$CUSTOM" | grep -vE '^(gatebot\.service|upgrade-now\.service)?$' | paste -sd' ' -)"
+info "직접 만든 서비스(/etc/systemd/system): ${CUSTOM:-없음} (nsight-agent = 네이버 클라우드 모니터링 에이전트)"
+OTHER="$(tr ' ' '\n' <<<"$CUSTOM" | grep -vE '^(gatebot\.service|upgrade-now\.service|nsight-agent\.service)?$' | paste -sd' ' -)"
 [ -z "$OTHER" ] && ok "gatebot 외에 직접 만든 서비스 없음" || warn "모르는 서비스면 알려주세요: $OTHER"
 [ -n "$UNITS" ] && info "최근 30일 새로 생기거나 바뀐 서비스: $UNITS (업데이트로 바뀐 것도 포함)"
 KEYS_NEW="$(find /root/.ssh /home/*/.ssh -name authorized_keys -newermt '-30 days' 2>/dev/null | paste -sd' ' -)"
@@ -119,8 +131,14 @@ info "CPU 사용 상위 5:"
 ps -eo pid,user,pcpu,pmem,etime,comm --sort=-pcpu | head -6 | sed 's/^/       /'
 HOT="$(ps -eo pcpu=,comm= --sort=-pcpu | awk '$1>70{print $2"("$1"%)"}' | paste -sd' ' -)"
 [ -z "$HOT" ] && ok "CPU 를 계속 많이 쓰는 프로세스 없음 (채굴기 흔적 없음)" || warn "CPU 70% 이상: $HOT — 채굴기 의심, 알려주세요"
-TMPX="$(ls -l /proc/[0-9]*/exe 2>/dev/null | grep -E '/(tmp|dev/shm|var/tmp)/|\(deleted\)' | grep -vE 'memfd|snap' | awk '{print $9, $11, $12}' | head -5)"
-[ -z "$TMPX" ] && ok "임시 폴더에서 실행되거나 지워진 실행 파일로 도는 프로세스 없음" || { bad "수상한 실행 위치:"; sed 's/^/       /' <<<"$TMPX"; }
+EXES="$(for d in /proc/[0-9]*; do x="$(readlink "$d/exe" 2>/dev/null)" || continue; echo "${d#/proc/} $x"; done)"
+SUS="$(grep -E ' /(tmp|var/tmp|dev/shm|run/user)/| \(deleted\)' <<<"$EXES" | grep -vE 'memfd:|/snap/' \
+  | grep -vE ' /usr/(s?bin|lib|libexec)/[^ ]+ \(deleted\)$' | head -5)"
+STALE="$(grep -E ' /usr/(s?bin|lib|libexec)/[^ ]+ \(deleted\)$' <<<"$EXES" | awk '{print $2}' | xargs -r -n1 basename | sort -u | paste -sd' ' -)"
+[ -z "$SUS" ] && ok "임시 폴더나 지워진 낯선 파일에서 도는 프로세스 없음" || { bad "수상한 실행 위치 (PID 경로):"; sed 's/^/       /' <<<"$SUS"; }
+[ -n "$STALE" ] && warn "업데이트로 교체된 프로그램이 옛 버전으로 실행 중: ${STALE} — 해킹 아님, reboot 하면 해결"
+info "root 로 오래 도는 python (내 봇이 아니면 무엇인지 확인):"
+ps -eo pid=,user=,etime=,args= | awk '$2=="root" && $4 ~ /python/' | cut -c1-110 | sed 's/^/       /' | head -5
 EXE="$(find /tmp /var/tmp /dev/shm -type f -perm -u+x 2>/dev/null | head -5 | paste -sd' ' -)"
 [ -z "$EXE" ] && ok "임시 폴더에 실행 파일 없음" || warn "임시 폴더 실행 파일: $EXE"
 info "외부와 연결 중인 프로그램:"
@@ -136,7 +154,7 @@ if systemctl list-unit-files gatebot.service >/dev/null 2>&1 && [ -d /opt/gatebo
   if [ -f "$E" ]; then
     P="$(stat -c '%a %U' "$E")"
     [[ "$P" =~ ^(600|400)\  ]] && ok ".env 권한 $P (나만 읽기)" || bad ".env 권한이 넓음 ($P) → chmod 600 $E"
-    g() { grep -E "^$1=" "$E" | tail -1 | cut -d= -f2- | tr -d '"'"'"' '; }
+    g() { grep -E "^$1=" "$E" | tail -1 | cut -d= -f2- | sed -E 's/[[:space:]]+#.*//' | tr -d '"'"'"' '; }
     info "DRY_RUN=$(g DRY_RUN) · MANUAL_TRADING=$(g MANUAL_TRADING) · MANUAL_MAX_USDT=$(g MANUAL_MAX_USDT) · 하루 손실 한도 $(g DAILY_LOSS_LIMIT_USDT) USDT"
   else warn ".env 없음"; fi
   H="$(grep -cE 'GATE_(KEY|SECRET)|TELEGRAM_TOKEN|KIS_' /root/.bash_history 2>/dev/null)"; H="${H:-0}"
