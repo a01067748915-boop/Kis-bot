@@ -91,7 +91,7 @@ sec "5. 업데이트"
 UP="$(apt list --upgradable 2>/dev/null | grep -c upgradable)"
 SECUP="$(apt list --upgradable 2>/dev/null | grep -c -- '-security')"
 LAST="$(stat -c %Y /var/lib/apt/periodic/update-success-stamp /var/lib/apt/lists/*_InRelease 2>/dev/null | sort -n | tail -1)"
-AGE=$(( ( $(date +%s) - ${LAST:-0} ) / 86400 ))
+AGE=0; [ -n "$LAST" ] && AGE=$(( ( $(date +%s) - LAST ) / 86400 ))
 [ "$SECUP" -eq 0 ] && ok "대기 중인 보안 업데이트 없음 (전체 대기 ${UP}개)" || warn "보안 업데이트 ${SECUP}개 대기 (전체 ${UP}개) → 아래 '조치' 명령"
 if [ "$AGE" -gt 3 ]; then
   warn "업데이트 목록이 ${AGE}일 전 것 (자동 업데이트가 안 돌고 있음) → systemctl enable --now apt-daily.timer apt-daily-upgrade.timer"
