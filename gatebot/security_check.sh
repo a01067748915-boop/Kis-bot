@@ -12,7 +12,16 @@ bad()  { echo "  🚨 $*"; BAD=$((BAD+1)); }
 info() { echo "     $*"; }
 sec()  { echo; echo "━━ $* ━━"; }
 DAYS="${DAYS:-30}"
-J="$(journalctl -u ssh -u sshd --since "-${DAYS} days" --no-pager -o short 2>/dev/null; [ -f /var/log/auth.log ] && grep -h sshd /var/log/auth.log* 2>/dev/null)"
+# SSH 로그는 수십만 줄이라 메모리에 담지 않고 한 번만 훑어서 '성공한 로그인' 줄과 실패 건수만 남김 (1GB 서버 대비)
+sshlog() {
+  if journalctl -u ssh -u sshd -n 1 --no-pager -q 2>/dev/null | grep -q .; then
+    timeout 120 nice journalctl -u ssh -u sshd --since "-${DAYS} days" --no-pager -o short 2>/dev/null
+  else
+    timeout 120 nice grep -h sshd /var/log/auth.log /var/log/auth.log.1 2>/dev/null
+  fi
+}
+J="$(sshlog | awk '/Accepted (password|publickey|keyboard-interactive)/{print; next}
+  /Failed password|Invalid user|authentication failure|preauth/{n++} END{print "FAILCOUNT " n+0}')"
 
 sec "1. SSH 설정"
 T="$(sshd -T 2>/dev/null)"
@@ -48,7 +57,7 @@ last -n 5 -a -i 2>/dev/null | grep -vE '^(wtmp|$)' | sed 's/^/       /'
 info "지금 접속 중: $(who | awk '{print $1"("$5")"}' | paste -sd' ' -)"
 
 sec "3. 공격 시도와 차단"
-info "로그인 실패/잘못된 계정 시도: $(grep -cE 'Failed password|Invalid user|authentication failure|preauth' <<<"$J")건 (최근 ${DAYS}일, 많아도 정상 — 인터넷 전체가 자동으로 두드림)"
+info "로그인 실패/잘못된 계정 시도: $(awk '$1=="FAILCOUNT"{print $2}' <<<"$J")건 (최근 ${DAYS}일, 많아도 정상 — 인터넷 전체가 자동으로 두드림)"
 if systemctl is-active --quiet fail2ban 2>/dev/null; then
   S="$(fail2ban-client status sshd 2>/dev/null)"
   ok "fail2ban 작동 중 — 지금 차단 $(awk -F: '/Currently banned/{gsub(/ /,"",$2);print $2}' <<<"$S")개 · 누적 $(awk -F: '/Total banned/{gsub(/ /,"",$2);print $2}' <<<"$S")개"
