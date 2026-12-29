@@ -41,6 +41,7 @@ cd /opt/gatebot && sudo -u gatebot python3 gate_backtest.py --grid
 | 설정 바꾸기 | `nano ~/gatebot/.env` → `sudo systemctl restart gatebot` |
 | 지금 리포트 | `cd /opt/gatebot && sudo -u gatebot python3 bot.py report` |
 | 멈추기 | `sudo systemctl stop gatebot` |
+| 서버 보안 점검 (읽기만) | `bash security_check.sh` — SSH·로그인 기록·차단·방화벽·포트·업데이트·계정·백도어·프로세스·봇 설정 |
 
 ## 텔레그램 명령
 | 명령 | 내용 |
